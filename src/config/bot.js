@@ -24,7 +24,7 @@ export const botConfig = {
     activities: [
       {
         name: "Made by progamer_self", // required by Discord API, not shown in the client
-        state: "Watching",     // this is what people actually see
+        state: "Watching the server",     // this is what people actually see
         type: 3,               // Custom
       },
     ],
