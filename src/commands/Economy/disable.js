@@ -7,9 +7,7 @@ import { InteractionHelper } from '../../utils/interactionHelper.js';
 
 import {
     getTaxRecord,
-    deleteTaxRecord,
-    isTaxExempt,
-    addTaxExemption
+    deleteTaxRecord
 } from '../../utils/taxes.js';
 
 const AUTHORIZED_USERS = [
@@ -24,11 +22,11 @@ export default {
         .addSubcommand(subcommand =>
             subcommand
                 .setName('taxes')
-                .setDescription('Permanently exempt a user from taxes.')
+                .setDescription('Remove a user’s current tax.')
                 .addUserOption(option =>
                     option
                         .setName('user')
-                        .setDescription('User to exempt from taxes.')
+                        .setDescription('User whose tax will be removed.')
                         .setRequired(true)
                 )
         ),
@@ -37,7 +35,6 @@ export default {
         const deferred = await InteractionHelper.safeDefer(interaction);
         if (!deferred) return;
 
-        // Authorization check
         if (!AUTHORIZED_USERS.includes(interaction.user.id)) {
             const embed = createEmbed({
                 title: 'Access Denied',
@@ -59,60 +56,35 @@ export default {
 
         const target = interaction.options.getUser('user');
 
-        if (target.bot) {
-            return InteractionHelper.safeEditReply(
-                interaction,
-                'You cannot exempt a bot from taxes.'
-            );
-        }
-
-        if (await isTaxExempt(client, interaction.guildId, target.id)) {
-            return InteractionHelper.safeEditReply(
-                interaction,
-                'This user is already permanently exempt from taxes.'
-            );
-        }
-
-        // Check for an existing tax
         const existingTax = await getTaxRecord(
             client,
             interaction.guildId,
             target.id
         );
 
-        // Remove outstanding tax record
-        if (existingTax) {
-            await deleteTaxRecord(
-                client,
-                interaction.guildId,
-                target.id
+        if (!existingTax) {
+            return InteractionHelper.safeEditReply(
+                interaction,
+                `${target.username} does not have an outstanding tax.`
             );
         }
 
-        // Permanently exempt the user
-        await addTaxExemption(
+        await deleteTaxRecord(
             client,
             interaction.guildId,
             target.id
         );
 
         const embed = successEmbed(
-            'Tax Exemption Applied',
-            `${target} has been permanently exempted from the tax system.`
+            'Tax Removed',
+            `The outstanding tax for ${target} has been successfully removed.`
         );
 
-        embed.addFields(
-            {
-                name: 'Outstanding Tax',
-                value: existingTax ? 'Removed' : 'None',
-                inline: true
-            },
-            {
-                name: 'Tax Status',
-                value: 'Permanently Exempt',
-                inline: true
-            }
-        );
+        embed.addFields({
+            name: 'Removed Tax',
+            value: `$${existingTax.amount.toLocaleString()}`,
+            inline: true
+        });
 
         return InteractionHelper.safeEditReply(interaction, {
             embeds: [embed]
