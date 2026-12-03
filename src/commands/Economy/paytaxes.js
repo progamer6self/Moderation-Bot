@@ -1,7 +1,10 @@
+
+import { SlashCommandBuilder } from 'discord.js';
+
 import {
-    SlashCommandBuilder,
-    EmbedBuilder
-} from 'discord.js';
+    createEmbed,
+    successEmbed
+} from '../../utils/embeds.js';
 
 import { withErrorHandling } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
@@ -22,25 +25,27 @@ export default {
         .setDescription('Pay your outstanding taxes.'),
 
     execute: withErrorHandling(async (interaction, config, client) => {
-        await InteractionHelper.safeDefer(interaction);
+        const deferred = await InteractionHelper.safeDefer(interaction);
+        if (!deferred) return;
 
-        const guildId = interaction.guildId;
-        const userId = interaction.user.id;
-
-        if (!guildId) {
+        if (!interaction.guildId) {
             return InteractionHelper.safeEditReply(
                 interaction,
                 'This command can only be used in a server.'
             );
         }
 
+        const guildId = interaction.guildId;
+        const userId = interaction.user.id;
+
         const tax = await getTaxRecord(client, guildId, userId);
 
         if (!tax) {
-            const embed = new EmbedBuilder()
-                .setColor(0xE74C3C)
-                .setTitle('No Outstanding Taxes')
-                .setDescription('You currently have no taxes to pay.');
+            const embed = createEmbed({
+                title: 'No Outstanding Taxes',
+                description: 'You currently have no taxes to pay.',
+                color: 'error'
+            });
 
             return InteractionHelper.safeEditReply(interaction, {
                 embeds: [embed]
@@ -49,27 +54,32 @@ export default {
 
         const userData = await getEconomyData(client, guildId, userId);
 
+        if (!userData) {
+            throw new Error('Could not load your economy data.');
+        }
+
         const wallet = Number(userData.wallet);
         const bank = Number(userData.bank);
-        const totalBalance = wallet + bank;
 
         if (
             !Number.isFinite(wallet) ||
             !Number.isFinite(bank) ||
             wallet < 0 ||
-            bank < 0
+            bank < 0 ||
+            !Number.isSafeInteger(tax.amount) ||
+            tax.amount <= 0
         ) {
-            throw new Error('Invalid economy balance data.');
+            throw new Error('Invalid economy or tax data.');
         }
 
+        const totalBalance = wallet + bank;
+
         if (totalBalance < tax.amount) {
-            const embed = new EmbedBuilder()
-                .setColor(0xE74C3C)
-                .setTitle('Tax Payment Rejected')
-                .setDescription(
-                    'You do not have enough money to pay your taxes.'
-                )
-                .addFields(
+            const embed = createEmbed({
+                title: 'Tax Payment Rejected',
+                description: 'You do not have enough money to pay your taxes.',
+                color: 'error',
+                fields: [
                     {
                         name: 'Tax Amount',
                         value: `$${tax.amount.toLocaleString()}`,
@@ -85,11 +95,8 @@ export default {
                         value: `$${(tax.amount - totalBalance).toLocaleString()}`,
                         inline: true
                     }
-                )
-                .setFooter({
-                    text: 'No money was deducted. Your tax remains outstanding.'
-                })
-                .setTimestamp();
+                ]
+            });
 
             return InteractionHelper.safeEditReply(interaction, {
                 embeds: [embed]
@@ -98,6 +105,7 @@ export default {
 
         const originalData = { ...userData };
 
+        // Deduct from wallet first, then bank.
         const walletDeduction = Math.min(wallet, tax.amount);
         const bankDeduction = tax.amount - walletDeduction;
 
@@ -112,7 +120,7 @@ export default {
         );
 
         if (!saved) {
-            throw new Error('Failed to update the economy balance.');
+            throw new Error('Could not update your economy balance.');
         }
 
         try {
@@ -128,31 +136,26 @@ export default {
             throw error;
         }
 
-        const embed = new EmbedBuilder()
-            .setColor(0x2ECC71)
-            .setTitle('Tax Payment Successful')
-            .setDescription(
-                `Your taxes have been successfully paid, ${interaction.user}.`
-            )
-            .addFields(
-                {
-                    name: 'Amount Paid',
-                    value: `$${tax.amount.toLocaleString()}`,
-                    inline: true
-                },
-                {
-                    name: 'Wallet Remaining',
-                    value: `$${userData.wallet.toLocaleString()}`,
-                    inline: true
-                },
-                {
-                    name: 'Bank Remaining',
-                    value: `$${userData.bank.toLocaleString()}`,
-                    inline: true
-                }
-            )
-            .setFooter({ text: 'Tax System' })
-            .setTimestamp();
+        const embed = successEmbed(
+            'Tax Payment Successful',
+            `Your taxes have been successfully paid, ${interaction.user}.`
+        ).addFields(
+            {
+                name: 'Amount Paid',
+                value: `$${tax.amount.toLocaleString()}`,
+                inline: true
+            },
+            {
+                name: 'Wallet Remaining',
+                value: `$${userData.wallet.toLocaleString()}`,
+                inline: true
+            },
+            {
+                name: 'Bank Remaining',
+                value: `$${userData.bank.toLocaleString()}`,
+                inline: true
+            }
+        );
 
         return InteractionHelper.safeEditReply(interaction, {
             embeds: [embed]
