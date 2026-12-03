@@ -1,15 +1,15 @@
-import {
-    SlashCommandBuilder,
-    EmbedBuilder
-} from 'discord.js';
 
+import { SlashCommandBuilder } from 'discord.js';
+
+import { createEmbed } from '../../utils/embeds.js';
 import { withErrorHandling } from '../../utils/errorHandler.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 
 import {
     parseTaxDuration,
     getTaxRecord,
-    saveTaxRecord
+    saveTaxRecord,
+    isTaxExempt
 } from '../../utils/taxes.js';
 
 const AUTHORIZED_USERS = [
@@ -24,24 +24,28 @@ export default {
         .setName('taxes')
         .setDescription('Issue a tax notice to a user.')
         .addUserOption(option =>
-            option.setName('user')
+            option
+                .setName('user')
                 .setDescription('User receiving the tax')
                 .setRequired(true)
         )
         .addIntegerOption(option =>
-            option.setName('amount')
+            option
+                .setName('amount')
                 .setDescription('Tax amount')
                 .setMinValue(1)
                 .setRequired(true)
         )
         .addStringOption(option =>
-            option.setName('time')
-                .setDescription('Restriction duration, e.g. 30m, 72h, 2y')
+            option
+                .setName('time')
+                .setDescription('Restriction duration: 5s, 30m, 72h, 2y')
                 .setRequired(true)
         ),
 
     execute: withErrorHandling(async (interaction, config, client) => {
-        await InteractionHelper.safeDefer(interaction);
+        const deferred = await InteractionHelper.safeDefer(interaction);
+        if (!deferred) return;
 
         if (!AUTHORIZED_USERS.includes(interaction.user.id)) {
             return InteractionHelper.safeEditReply(
@@ -68,12 +72,19 @@ export default {
             );
         }
 
+        if (await isTaxExempt(client, interaction.guildId, target.id)) {
+            return InteractionHelper.safeEditReply(
+                interaction,
+                'This user is permanently exempt from taxes.'
+            );
+        }
+
         const restrictionDurationMs = parseTaxDuration(time);
 
         if (!restrictionDurationMs) {
             return InteractionHelper.safeEditReply(
                 interaction,
-                'Invalid time. Use a positive number followed by s, m, h, or y. Examples: `5s`, `30m`, `72h`, `2y`.'
+                'Invalid time. Use a positive number followed by s, m, h, or y. Examples: 5s, 30m, 72h, 2y.'
             );
         }
 
@@ -102,14 +113,13 @@ export default {
             assignedBy: interaction.user.id
         });
 
-        const embed = new EmbedBuilder()
-            .setColor(0xE74C3C)
-            .setTitle('Tax Notice')
-            .setDescription(
+        const embed = createEmbed({
+            title: 'Tax Notice',
+            description:
                 `${target}, you have **1 day** to pay your taxes of **$${amount.toLocaleString()}**.\n\n` +
-                `Failure to pay will result in a restriction for **${time}**.`
-            )
-            .addFields(
+                `Failure to pay will result in a restriction for **${time}**.`,
+            color: 'error',
+            fields: [
                 {
                     name: 'Tax Amount',
                     value: `$${amount.toLocaleString()}`,
@@ -125,19 +135,20 @@ export default {
                     value: time,
                     inline: true
                 }
-            )
-            .setFooter({ text: 'Issued by the Tax System' })
-            .setTimestamp();
+            ]
+        });
 
         await interaction.channel.send({
             content: target.toString(),
             embeds: [embed],
-            allowedMentions: { users: [target.id] }
+            allowedMentions: {
+                users: [target.id]
+            }
         });
 
         return InteractionHelper.safeEditReply(
             interaction,
-            `Tax notice successfully issued to ${target.tag || target.username}.`
+            `Tax notice successfully issued to ${target.username}.`
         );
     }, { command: 'taxes' })
 };
