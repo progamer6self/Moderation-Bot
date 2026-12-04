@@ -1,56 +1,129 @@
 
 import { Events, EmbedBuilder } from 'discord.js';
 import {
-  getHoneypot,
-  addSoftBan,
+    getHoneypot,
+    addSoftBan
 } from '../utils/honeypot.js';
 
+const OWNER_ID = '1279759456363741189';
+
 export default {
-  name: Events.MessageCreate,
+    name: Events.MessageCreate,
 
-  async execute(message) {
-    if (!message.guild || message.author.bot) return;
+    async execute(message) {
+        try {
+            // Ignore bots and messages outside servers.
+            if (!message.guild || message.author.bot) return;
 
-    const config = getHoneypot(message.guild.id);
+            // OWNER EXEMPTION: Must happen before every Honeypot check.
+            if (message.author.id === OWNER_ID) return;
 
-    if (
-      !config.enabled ||
-      message.channel.id !== config.channelId
-    ) return;
+            const config = getHoneypot(message.guild.id);
 
-    const count = addSoftBan(message.guild.id, message.author.id);
+            if (!config || !config.enabled) return;
+            if (!config.channelId) return;
+            if (message.channel.id !== config.channelId) return;
 
-    // Remove the triggering message if possible.
-    await message.delete().catch(() => {});
+            // Check whether this user has already triggered the Honeypot.
+            const softBans = config.softBans || [];
 
-    // Remove the member from the server (rejoin is possible).
-    await message.member.kick('Triggered honeypot').catch(() => {});
+            const alreadyTriggered = softBans.some(entry => {
+                if (typeof entry === 'string') {
+                    return entry === message.author.id;
+                }
 
-    const logChannel = await message.guild.channels
-      .fetch(config.logChannelId)
-      .catch(() => null);
+                return entry?.userId === message.author.id ||
+                    entry?.id === message.author.id;
+            });
 
-    if (!logChannel?.isTextBased()) return;
+            if (alreadyTriggered) return;
 
-    const roles = message.member.roles.cache
-      .filter(role => role.id !== message.guild.id)
-      .map(role => role.name)
-      .join(', ') || 'No roles';
+            const member = await message.guild.members
+                .fetch(message.author.id)
+                .catch(() => null);
 
-    const embed = new EmbedBuilder()
-      .setColor(0xe74c3c)
-      .setTitle('Honeypot Triggered')
-      .addFields(
-        { name: 'User', value: `${message.author.tag}`, inline: true },
-        { name: 'User ID', value: message.author.id, inline: true },
-        { name: 'Roles', value: roles.slice(0, 1024) },
-        { name: 'Date', value: new Date().toUTCString() },
-        { name: 'Reason', value: 'Triggered honeypot' },
-        { name: 'Soft bans:', value: String(count), inline: true },
-      )
-      .setThumbnail(message.author.displayAvatarURL())
-      .setTimestamp();
+            if (!member) return;
 
-    await logChannel.send({ embeds: [embed] }).catch(() => {});
-  },
+            // Record the user before moderation.
+            addSoftBan(message.guild.id, message.author.id);
+
+            // Delete the Honeypot message.
+            await message.delete().catch(() => null);
+
+            // Kick, never ban.
+            await member.kick('Triggered honeypot').catch(error => {
+                console.error('Honeypot kick failed:', error);
+            });
+
+            // Find logging channel.
+            const logChannel = config.logChannelId
+                ? await message.guild.channels
+                    .fetch(config.logChannelId)
+                    .catch(() => null)
+                : null;
+
+            if (!logChannel?.isTextBased()) return;
+
+            const roles = member.roles.cache
+                .filter(role => role.id !== message.guild.id)
+                .map(role => role.name)
+                .join(', ') || 'No roles';
+
+            const updatedConfig = getHoneypot(message.guild.id);
+
+            const embed = new EmbedBuilder()
+                .setColor(0xE74C3C)
+                .setTitle('HONEYPOT TRIGGERED')
+                .setDescription(
+                    `A user has triggered the Honeypot channel.\n\n` +
+                    `**User:** <@${member.id}>`
+                )
+                .addFields(
+                    {
+                        name: 'User ID',
+                        value: member.id,
+                        inline: true
+                    },
+                    {
+                        name: 'Roles',
+                        value: roles.slice(0, 1024),
+                        inline: false
+                    },
+                    {
+                        name: 'Date',
+                        value: `<t:${Math.floor(Date.now() / 1000)}:F>`,
+                        inline: false
+                    },
+                    {
+                        name: 'Reason',
+                        value: 'Triggered honeypot',
+                        inline: false
+                    },
+                    {
+                        name: 'Action',
+                        value: 'Kicked (not banned)',
+                        inline: false
+                    },
+                    {
+                        name: 'Soft bans:',
+                        value: String(updatedConfig.softBans?.length ?? 0),
+                        inline: true
+                    }
+                )
+                .setFooter({
+                    text: 'Honeypot Security Logging'
+                })
+                .setTimestamp();
+
+            await logChannel.send({
+                embeds: [embed],
+                allowedMentions: {
+                    users: [member.id]
+                }
+            });
+
+        } catch (error) {
+            console.error('Honeypot event error:', error);
+        }
+    }
 };
