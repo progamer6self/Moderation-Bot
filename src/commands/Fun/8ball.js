@@ -13,13 +13,11 @@ const responses = [
     { text: 'Outlook good.', type: 'positive' },
     { text: 'Signs point to yes.', type: 'positive' },
     { text: 'Yes.', type: 'positive' },
-
     { text: 'Reply hazy, try again.', type: 'neutral' },
     { text: 'Ask again later.', type: 'neutral' },
     { text: 'Better not tell you now.', type: 'neutral' },
     { text: 'Cannot predict right now.', type: 'neutral' },
     { text: 'Concentrate and ask again.', type: 'neutral' },
-
     { text: 'Do not count on it.', type: 'negative' },
     { text: 'My reply is no.', type: 'negative' },
     { text: 'My sources say no.', type: 'negative' },
@@ -39,6 +37,8 @@ export default {
     data: new SlashCommandBuilder()
         .setName('8ball')
         .setDescription('Ask the Magic 8-Ball a question.')
+        .setDefaultMemberPermissions(null)
+        .setDMPermission(false)
         .addStringOption(option =>
             option
                 .setName('question')
@@ -49,7 +49,9 @@ export default {
 
     async execute(interaction) {
         try {
-            const question = interaction.options.getString('question');
+            await interaction.deferReply();
+
+            const question = interaction.options.getString('question', true);
             const response = responses[
                 Math.floor(Math.random() * responses.length)
             ];
@@ -72,7 +74,7 @@ export default {
                 })
                 .setTimestamp();
 
-            await interaction.reply({
+            await interaction.editReply({
                 embeds: [embed]
             });
 
@@ -80,14 +82,16 @@ export default {
             console.error('8ball command error:', error);
 
             const errorMessage = {
-                content: 'Something went wrong while using the 8-Ball.',
-                ephemeral: true
+                content: 'Something went wrong while using the 8-Ball.'
             };
 
-            if (interaction.replied || interaction.deferred) {
+            if (interaction.deferred || interaction.replied) {
                 await interaction.followUp(errorMessage).catch(() => {});
             } else {
-                await interaction.reply(errorMessage).catch(() => {});
+                await interaction.reply({
+                    ...errorMessage,
+                    ephemeral: true
+                }).catch(() => {});
             }
         }
     }
