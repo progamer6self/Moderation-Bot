@@ -3,7 +3,7 @@ const TAX_KEY = (guildId) => `guild:${guildId}:taxes`;
 const EXEMPT_KEY = (guildId) => `guild:${guildId}:tax-exemptions`;
 
 export function parseTaxDuration(input) {
-    const match = String(input).trim().match(/^([1-9]\d*)(s|m|h|y)$/i);
+    const match = String(input).trim().match(/^([1-9]\d*)(s|m|h|d|y)$/i);
 
     if (!match) return null;
 
@@ -11,6 +11,7 @@ export function parseTaxDuration(input) {
         s: 1000,
         m: 60 * 1000,
         h: 60 * 60 * 1000,
+        d: 24 * 60 * 60 * 1000,
         y: 365 * 24 * 60 * 60 * 1000
     };
 
@@ -81,6 +82,17 @@ export async function addTaxExemption(client, guildId, userId) {
     await client.db.set(EXEMPT_KEY(guildId), exemptions);
 }
 
+export function getTaxRemaining(record) {
+    if (!record) return 0;
+
+    if (Number.isSafeInteger(record.remainingAmount)) {
+        return Math.max(0, record.remainingAmount);
+    }
+
+    const paidAmount = Number(record.paidAmount) || 0;
+    return Math.max(0, Number(record.amount) - paidAmount);
+}
+
 export async function getTaxRestriction(client, guildId, userId) {
     const record = await getTaxRecord(client, guildId, userId);
 
@@ -97,4 +109,3 @@ export async function getTaxRestriction(client, guildId, userId) {
         remainingMs
     };
 }
- 
