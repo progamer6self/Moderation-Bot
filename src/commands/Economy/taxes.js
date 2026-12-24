@@ -12,6 +12,11 @@ import {
     isTaxExempt
 } from '../../utils/taxes.js';
 
+import {
+    getEconomyData,
+    setEconomyData
+} from '../../utils/economy.js';
+
 const AUTHORIZED_USERS = [
     '1279759456363741189',
     '1510346083773972572'
@@ -32,14 +37,14 @@ export default {
         .addIntegerOption(option =>
             option
                 .setName('amount')
-                .setDescription('Tax amount')
+                .setDescription('Total tax amount')
                 .setMinValue(1)
                 .setRequired(true)
         )
         .addStringOption(option =>
             option
                 .setName('time')
-                .setDescription('Restriction duration: 5s, 30m, 72h, 2y')
+                .setDescription('Restriction duration: 5s, 30m, 72h, 2d, 1y')
                 .setRequired(true)
         ),
 
@@ -84,7 +89,7 @@ export default {
         if (!restrictionDurationMs) {
             return InteractionHelper.safeEditReply(
                 interaction,
-                'Invalid time. Use a positive number followed by s, m, h, or y. Examples: 5s, 30m, 72h, 2y.'
+                'Invalid time. Use a positive number followed by s, m, h, d, or y. Examples: 5s, 30m, 72h, 2d, 1y.'
             );
         }
 
@@ -97,44 +102,122 @@ export default {
         if (existingTax) {
             return InteractionHelper.safeEditReply(
                 interaction,
-                'This user already has an outstanding tax.'
+                'This user already has a tax record. Use /disable taxes to remove it first.'
             );
+        }
+
+        const userData = await getEconomyData(
+            client,
+            interaction.guildId,
+            target.id
+        );
+
+        const wallet = Number(userData.wallet);
+        const bank = Number(userData.bank);
+
+        if (
+            !Number.isSafeInteger(wallet) ||
+            !Number.isSafeInteger(bank) ||
+            wallet < 0 ||
+            bank < 0
+        ) {
+            throw new Error('Invalid economy data for this user.');
         }
 
         const now = Date.now();
         const dueAt = now + PAYMENT_DEADLINE;
 
-        await saveTaxRecord(client, interaction.guildId, target.id, {
-            userId: target.id,
-            amount,
-            createdAt: now,
-            dueAt,
-            restrictionDurationMs,
-            assignedBy: interaction.user.id
-        });
+        // Collect from wallet first, then bank.
+        const collectedAmount = Math.min(wallet + bank, amount);
+        const remainingAmount = amount - collectedAmount;
+
+        const walletDeduction = Math.min(wallet, collectedAmount);
+        const bankDeduction = collectedAmount - walletDeduction;
+
+        const originalData = { ...userData };
+
+        userData.wallet = wallet - walletDeduction;
+        userData.bank = bank - bankDeduction;
+
+        const saved = await setEconomyData(
+            client,
+            interaction.guildId,
+            target.id,
+            userData
+        );
+
+        if (!saved) {
+            throw new Error('Could not collect the tax from the user.');
+        }
+
+        if (remainingAmount > 0) {
+            try {
+                await saveTaxRecord(
+                    client,
+                    interaction.guildId,
+                    target.id,
+                    {
+                        userId: target.id,
+                        amount,
+                        paidAmount: collectedAmount,
+                        remainingAmount,
+                        createdAt: now,
+                        dueAt,
+                        restrictionDurationMs,
+                        assignedBy: interaction.user.id
+                    }
+                );
+            } catch (error) {
+                await setEconomyData(
+                    client,
+                    interaction.guildId,
+                    target.id,
+                    originalData
+                );
+
+                throw error;
+            }
+        }
 
         const embed = createEmbed({
             title: 'Tax Notice',
             description:
-                `${target}, you have **1 day** to pay your taxes of **$${amount.toLocaleString()}**.\n\n` +
-                `Failure to pay will result in a restriction for **${time}**.`,
-            color: 'error',
+                remainingAmount > 0
+                    ? `${target}, a tax of **$${amount.toLocaleString()}** has been issued.\n\n` +
+                      `**$${collectedAmount.toLocaleString()}** was collected immediately. You have 24 hours to pay the remaining **$${remainingAmount.toLocaleString()}**.\n\n` +
+                      `Failure to pay the remaining amount will result in a restriction lasting **${time}**.`
+                    : `${target}, your tax of **$${amount.toLocaleString()}** has been paid in full through your available funds. No restriction will be applied.`,
+            color: remainingAmount > 0 ? 'error' : 'success',
             fields: [
                 {
-                    name: 'Tax Amount',
+                    name: 'Total Tax',
                     value: `$${amount.toLocaleString()}`,
                     inline: true
                 },
                 {
-                    name: 'Payment Deadline',
-                    value: `<t:${Math.floor(dueAt / 1000)}:R>`,
+                    name: 'Collected Immediately',
+                    value: `$${collectedAmount.toLocaleString()}`,
                     inline: true
                 },
                 {
-                    name: 'Restriction Duration',
-                    value: time,
+                    name: 'Remaining Debt',
+                    value: `$${remainingAmount.toLocaleString()}`,
                     inline: true
-                }
+                },
+                ...(remainingAmount > 0
+                    ? [
+                        {
+                            name: 'Payment Deadline',
+                            value: `<t:${Math.floor(dueAt / 1000)}:R>`,
+                            inline: true
+                        },
+                        {
+                            name: 'Restriction Duration',
+                            value: time,
+                            inline: true
+                        }
+                    ]
+                    : [])
             ]
         });
 
@@ -148,7 +231,9 @@ export default {
 
         return InteractionHelper.safeEditReply(
             interaction,
-            `Tax notice successfully issued to ${target.username}.`
+            remainingAmount > 0
+                ? `Tax issued to ${target.username}. Collected $${collectedAmount.toLocaleString()}; $${remainingAmount.toLocaleString()} remains unpaid.`
+                : `Tax issued to ${target.username} and paid in full immediately.`
         );
     }, { command: 'taxes' })
 };
