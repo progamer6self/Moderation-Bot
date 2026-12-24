@@ -16,6 +16,8 @@ import {
 
 import {
     getTaxRecord,
+    getTaxRemaining,
+    saveTaxRecord,
     deleteTaxRecord
 } from '../../utils/taxes.js';
 
@@ -41,73 +43,75 @@ export default {
         const tax = await getTaxRecord(client, guildId, userId);
 
         if (!tax) {
-            const embed = createEmbed({
-                title: 'No Outstanding Taxes',
-                description: 'You currently have no taxes to pay.',
-                color: 'error'
+            return InteractionHelper.safeEditReply(interaction, {
+                embeds: [
+                    createEmbed({
+                        title: 'No Outstanding Taxes',
+                        description: 'You currently have no taxes to pay.',
+                        color: 'error'
+                    })
+                ]
             });
+        }
+
+        const remainingTax = getTaxRemaining(tax);
+
+        if (remainingTax <= 0) {
+            const restrictionEnd = tax.dueAt + tax.restrictionDurationMs;
+
+            if (Date.now() >= restrictionEnd) {
+                await deleteTaxRecord(client, guildId, userId);
+            }
 
             return InteractionHelper.safeEditReply(interaction, {
-                embeds: [embed]
+                embeds: [
+                    createEmbed({
+                        title: 'Tax Already Paid',
+                        description:
+                            Date.now() < restrictionEnd
+                                ? 'Your tax has already been paid. Your existing restriction will remain until its scheduled expiry.'
+                                : 'Your tax has already been paid.',
+                        color: 'success'
+                    })
+                ]
             });
         }
 
         const userData = await getEconomyData(client, guildId, userId);
 
-        if (!userData) {
-            throw new Error('Could not load your economy data.');
-        }
-
         const wallet = Number(userData.wallet);
         const bank = Number(userData.bank);
 
         if (
-            !Number.isFinite(wallet) ||
-            !Number.isFinite(bank) ||
+            !Number.isSafeInteger(wallet) ||
+            !Number.isSafeInteger(bank) ||
             wallet < 0 ||
-            bank < 0 ||
-            !Number.isSafeInteger(tax.amount) ||
-            tax.amount <= 0
+            bank < 0
         ) {
-            throw new Error('Invalid economy or tax data.');
+            throw new Error('Invalid economy data.');
         }
 
         const totalBalance = wallet + bank;
 
-        if (totalBalance < tax.amount) {
-            const embed = createEmbed({
-                title: 'Tax Payment Rejected',
-                description: 'You do not have enough money to pay your taxes.',
-                color: 'error',
-                fields: [
-                    {
-                        name: 'Tax Amount',
-                        value: `$${tax.amount.toLocaleString()}`,
-                        inline: true
-                    },
-                    {
-                        name: 'Your Balance',
-                        value: `$${totalBalance.toLocaleString()}`,
-                        inline: true
-                    },
-                    {
-                        name: 'Missing Amount',
-                        value: `$${(tax.amount - totalBalance).toLocaleString()}`,
-                        inline: true
-                    }
-                ]
-            });
-
+        if (totalBalance <= 0) {
             return InteractionHelper.safeEditReply(interaction, {
-                embeds: [embed]
+                embeds: [
+                    createEmbed({
+                        title: 'No Money Available',
+                        description:
+                            `You still owe **$${remainingTax.toLocaleString()}**, but you currently have no money available to pay.`,
+                        color: 'error'
+                    })
+                ]
             });
         }
 
-        const originalData = { ...userData };
+        const paymentAmount = Math.min(totalBalance, remainingTax);
 
-        // Deduct from wallet first, then bank.
-        const walletDeduction = Math.min(wallet, tax.amount);
-        const bankDeduction = tax.amount - walletDeduction;
+        const walletDeduction = Math.min(wallet, paymentAmount);
+        const bankDeduction = paymentAmount - walletDeduction;
+
+        const originalData = { ...userData };
 
         userData.wallet = wallet - walletDeduction;
         userData.bank = bank - bankDeduction;
@@ -123,8 +127,30 @@ export default {
             throw new Error('Could not update your economy balance.');
         }
 
+        const newRemaining = remainingTax - paymentAmount;
+
         try {
-            await deleteTaxRecord(client, guildId, userId);
+            if (newRemaining > 0) {
+                await saveTaxRecord(client, guildId, userId, {
+                    ...tax,
+                    paidAmount: (Number(tax.paidAmount) || 0) + paymentAmount,
+                    remainingAmount: newRemaining
+                });
+            } else {
+                const restrictionEnd = tax.dueAt + tax.restrictionDurationMs;
+
+                if (Date.now() < restrictionEnd && Date.now() >= tax.dueAt) {
+                    // Keep the record so the restriction remains active.
+                    await saveTaxRecord(client, guildId, userId, {
+                        ...tax,
+                        paidAmount: tax.amount,
+                        remainingAmount: 0,
+                        paidAt: Date.now()
+                    });
+                } else {
+                    await deleteTaxRecord(client, guildId, userId);
+                }
+            }
         } catch (error) {
             await setEconomyData(
                 client,
@@ -137,12 +163,19 @@ export default {
         }
 
         const embed = successEmbed(
-            'Tax Payment Successful',
-            `Your taxes have been successfully paid, ${interaction.user}.`
+            newRemaining > 0 ? 'Partial Tax Payment' : 'Tax Payment Successful',
+            newRemaining > 0
+                ? `Your payment was received, ${interaction.user}. You still have some tax debt remaining.`
+                : `Your taxes have been paid in full, ${interaction.user}.`
         ).addFields(
             {
                 name: 'Amount Paid',
-                value: `$${tax.amount.toLocaleString()}`,
+                value: `$${paymentAmount.toLocaleString()}`,
+                inline: true
+            },
+            {
+                name: 'Remaining Debt',
+                value: `$${newRemaining.toLocaleString()}`,
                 inline: true
             },
             {
