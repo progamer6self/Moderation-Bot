@@ -2,13 +2,15 @@
 import { SlashCommandBuilder } from 'discord.js';
 
 import { createEmbed } from '../../utils/embeds.js';
+
 import {
     getEconomyData,
     getMaxBankCapacity
 } from '../../utils/economy.js';
 
 import {
-    getTaxRecord
+    getTaxRecord,
+    getTaxRemaining
 } from '../../utils/taxes.js';
 
 import {
@@ -38,10 +40,6 @@ export default {
         const userOption = interaction.options.getUser('user');
         const targetUser = userOption || interaction.user;
         const guildId = interaction.guildId;
-
-        logger.info(
-            `[ECONOMY] Balance check - targetUser: ${targetUser.id}, guildId: ${guildId}`
-        );
 
         if (targetUser.bot) {
             throw createError(
@@ -80,22 +78,25 @@ export default {
             targetUser.id
         );
 
-        const maxBank = getMaxBankCapacity(userData);
-
         const wallet = Number(userData.wallet) || 0;
         const bank = Number(userData.bank) || 0;
+        const maxBank = getMaxBankCapacity(userData);
 
-        let taxDebt = 0;
-
-        if (taxRecord) {
-            const remaining = taxRecord.remainingAmount ??
-                (Number(taxRecord.amount) - Number(taxRecord.paidAmount || 0));
-
-            taxDebt = Math.max(0, Number(remaining) || 0);
-        }
+        // Use the same calculation as /paytaxes.
+        const taxDebt = getTaxRemaining(taxRecord);
 
         const totalFunds = wallet + bank;
         const netBalance = totalFunds - taxDebt;
+
+        logger.info('[ECONOMY] Balance retrieved', {
+            userId: targetUser.id,
+            wallet,
+            bank,
+            taxDebt,
+            netBalance,
+            taxRecordFound: Boolean(taxRecord),
+            taxRecord
+        });
 
         const embed = createEmbed({
             title: `${targetUser.username}'s Balance`,
@@ -124,7 +125,7 @@ export default {
                 },
                 {
                     name: '📊 Net Balance',
-                    value: `**${netBalance < 0 ? '-' : ''}$${Math.abs(netBalance).toLocaleString()}**`,
+                    value: `${netBalance < 0 ? '-' : ''}$${Math.abs(netBalance).toLocaleString()}`,
                     inline: true
                 }
             )
@@ -132,14 +133,6 @@ export default {
                 text: `Requested by ${interaction.user.tag}`,
                 iconURL: interaction.user.displayAvatarURL()
             });
-
-        logger.info('[ECONOMY] Balance retrieved', {
-            userId: targetUser.id,
-            wallet,
-            bank,
-            taxDebt,
-            netBalance
-        });
 
         return InteractionHelper.safeEditReply(interaction, {
             embeds: [embed]
