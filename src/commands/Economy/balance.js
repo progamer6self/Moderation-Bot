@@ -1,7 +1,22 @@
+
 import { SlashCommandBuilder } from 'discord.js';
-import { createEmbed, errorEmbed, successEmbed, infoEmbed, warningEmbed } from '../../utils/embeds.js';
-import { getEconomyData, getMaxBankCapacity } from '../../utils/economy.js';
-import { withErrorHandling, createError, ErrorTypes } from '../../utils/errorHandler.js';
+
+import { createEmbed } from '../../utils/embeds.js';
+import {
+    getEconomyData,
+    getMaxBankCapacity
+} from '../../utils/economy.js';
+
+import {
+    getTaxRecord
+} from '../../utils/taxes.js';
+
+import {
+    withErrorHandling,
+    createError,
+    ErrorTypes
+} from '../../utils/errorHandler.js';
+
 import { logger } from '../../utils/logger.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 
@@ -20,68 +35,114 @@ export default {
         const deferred = await InteractionHelper.safeDefer(interaction);
         if (!deferred) return;
 
-        const userOption = interaction.options.getUser("user");
+        const userOption = interaction.options.getUser('user');
         const targetUser = userOption || interaction.user;
         const guildId = interaction.guildId;
 
-        logger.info(`[ECONOMY] Balance check - userOption: ${userOption?.id || 'null'}, targetUser: ${targetUser.id}, guildId: ${guildId}, isPrefix: ${!!interaction._commandStartTime}`);
-
-        logger.debug(`[ECONOMY] Balance check for ${targetUser.id}`, { userId: targetUser.id, guildId });
+        logger.info(
+            `[ECONOMY] Balance check - targetUser: ${targetUser.id}, guildId: ${guildId}`
+        );
 
         if (targetUser.bot) {
             throw createError(
-                "Bot user queried for balance",
+                'Bot user queried for balance',
                 ErrorTypes.VALIDATION,
                 "Bots don't have an economy balance."
             );
         }
 
-        const userData = await getEconomyData(client, guildId, targetUser.id);
+        if (!guildId) {
+            throw createError(
+                'Balance checked outside a server',
+                ErrorTypes.VALIDATION,
+                'This command can only be used in a server.'
+            );
+        }
 
-        logger.info(`[ECONOMY] Economy data retrieved - userData:`, userData);
+        const userData = await getEconomyData(
+            client,
+            guildId,
+            targetUser.id
+        );
 
         if (!userData) {
             throw createError(
-                "Failed to load economy data",
+                'Failed to load economy data',
                 ErrorTypes.DATABASE,
-                "Failed to load economy data. Please try again later.",
+                'Failed to load economy data. Please try again later.',
                 { userId: targetUser.id, guildId }
             );
         }
 
+        const taxRecord = await getTaxRecord(
+            client,
+            guildId,
+            targetUser.id
+        );
+
         const maxBank = getMaxBankCapacity(userData);
 
-        const wallet = typeof userData.wallet === 'number' ? userData.wallet : 0;
-        const bank = typeof userData.bank === 'number' ? userData.bank : 0;
+        const wallet = Number(userData.wallet) || 0;
+        const bank = Number(userData.bank) || 0;
 
-            const embed = createEmbed({
-                title: `${targetUser.username}'s Balance`,
-                description: `Here is the current financial status for ${targetUser.username}.`,
-            })
-                .addFields(
-                    {
-                        name: "💵 Cash",
-                        value: `$${wallet.toLocaleString()}`,
-                        inline: true,
-                    },
-                    {
-                        name: "🏦 Bank",
-                        value: `$${bank.toLocaleString()} / $${maxBank.toLocaleString()}`,
-                        inline: true,
-                    },
-                    {
-                        name: "💰 Total",
-                        value: `$${(wallet + bank).toLocaleString()}`,
-                        inline: true,
-                    }
-                )
-                .setFooter({
-                    text: `Requested by ${interaction.user.tag}`,
-                    iconURL: interaction.user.displayAvatarURL(),
-                });
+        let taxDebt = 0;
 
-            logger.info(`[ECONOMY] Balance retrieved`, { userId: targetUser.id, wallet, bank });
+        if (taxRecord) {
+            const remaining = taxRecord.remainingAmount ??
+                (Number(taxRecord.amount) - Number(taxRecord.paidAmount || 0));
 
-            await InteractionHelper.safeEditReply(interaction, { embeds: [embed] });
+            taxDebt = Math.max(0, Number(remaining) || 0);
+        }
+
+        const totalFunds = wallet + bank;
+        const netBalance = totalFunds - taxDebt;
+
+        const embed = createEmbed({
+            title: `${targetUser.username}'s Balance`,
+            description: `Here is the current financial status for ${targetUser.username}.`
+        })
+            .addFields(
+                {
+                    name: '💵 Cash',
+                    value: `$${wallet.toLocaleString()}`,
+                    inline: true
+                },
+                {
+                    name: '🏦 Bank',
+                    value: `$${bank.toLocaleString()} / $${maxBank.toLocaleString()}`,
+                    inline: true
+                },
+                {
+                    name: '💰 Available Funds',
+                    value: `$${totalFunds.toLocaleString()}`,
+                    inline: true
+                },
+                {
+                    name: '📄 Outstanding Tax Debt',
+                    value: `$${taxDebt.toLocaleString()}`,
+                    inline: true
+                },
+                {
+                    name: '📊 Net Balance',
+                    value: `**${netBalance < 0 ? '-' : ''}$${Math.abs(netBalance).toLocaleString()}**`,
+                    inline: true
+                }
+            )
+            .setFooter({
+                text: `Requested by ${interaction.user.tag}`,
+                iconURL: interaction.user.displayAvatarURL()
+            });
+
+        logger.info('[ECONOMY] Balance retrieved', {
+            userId: targetUser.id,
+            wallet,
+            bank,
+            taxDebt,
+            netBalance
+        });
+
+        return InteractionHelper.safeEditReply(interaction, {
+            embeds: [embed]
+        });
     }, { command: 'balance' })
 };
